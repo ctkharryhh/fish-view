@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fish's View (Surface Angle Marker)</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #001e36;
+            font-family: 'Segoe UI', sans-serif;
+            color: white;
+            user-select: none;
+        }
+
+        canvas {
+            display: block;
+            cursor: move;
+        }
+
+        /* UI Overlay */
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 20px;
+            border-radius: 12px;
+            border-left: 5px solid #FFD700;
+            pointer-events: none;
+            width: 280px;
+        }
+
+        h2 { margin: 0 0 10px 0; font-size: 1.2rem; color: #4db8ff; }
+        .data-row { display: flex; justify-content: space-between; margin-bottom: 5px; }
+        .value { color: #FFD700; font-weight: bold; }
+        .hint { font-size: 0.8rem; color: #aaa; margin-top: 10px; font-style: italic; }
+
+        /* Controls */
+        #controls {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 40px;
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(5px);
+            padding: 15px 40px;
+            border-radius: 50px;
+            border: 1px solid rgba(255,255,255,0.2);
+        }
+
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        label { font-size: 0.9rem; margin-bottom: 5px; }
+        input[type=range] { width: 180px; cursor: pointer; }
+
+        #rotate-hint {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            color: rgba(255,255,255,0.5);
+            text-align: right;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <h2>🐟 Fish's View (Surface Angle)</h2>
+        <div class="data-row"><span>Refractive Index (n):</span> <span id="valN" class="value">1.33</span></div>
+        <div class="data-row"><span>Critical Angle (θc):</span> <span id="valTheta" class="value">48.8°</span></div>
+        <hr style="border-color: #444">
+        <div class="data-row"><span>Fish Depth (h):</span> <span id="valDepth" class="value">5.0 m</span></div>
+        <div class="data-row"><span>Window Radius (R):</span> <span id="valRadius" class="value">--</span></div>
+        <div class="hint">Angle marked at the water surface interface.</div>
+    </div>
+
+    <div id="rotate-hint">
+        🖱️ Drag to Rotate View<br>
+        🖱️ Scroll to Zoom
+    </div>
+
+    <div id="controls">
+        <div class="control-group">
+            <label>Depth (h)</label>
+            <input type="range" id="sliderDepth" min="2" max="10" step="0.1" value="5">
+        </div>
+        <div class="control-group">
+            <label>Refractive Index (n)</label>
+            <input type="range" id="sliderN" min="1.1" max="2.0" step="0.01" value="1.33">
+        </div>
+    </div>
+
+    <canvas id="canvas"></canvas>
+
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    // State
+    let width, height;
+    let camPitch = 0.15; // Slightly lower to see the surface marker clearly
+    let camYaw = 0.5;   
+    let zoom = 40;      
+
+    // Physics State
+    let depth = 5.0;
+    let n = 1.33;
+    let radius = 0;
+    let theta_c = 0;
+
+    // Mouse Interaction
+    let isDragging = false;
+    let lastMouseX, lastMouseY;
+
+    // --- 3D Math Helpers ---
+
+    function project(x, y, z) {
+        // Rotate Y (Yaw)
+        let x1 = x * Math.cos(camYaw) - z * Math.sin(camYaw);
+        let z1 = x * Math.sin(camYaw) + z * Math.cos(camYaw);
+        
+        // Rotate X (Pitch)
+        let y2 = y * Math.cos(camPitch) - z1 * Math.sin(camPitch);
+        let z2 = y * Math.sin(camPitch) + z1 * Math.cos(camPitch);
+
+        // Perspective
+        let fov = 1000;
+        let scale = fov / (fov + z2 * 20 + 400); 
+        
+        return {
+            x: width / 2 + x1 * zoom * scale,
+            y: height / 2 + y2 * zoom * scale,
+            scale: scale * zoom
+        };
+    }
+
+    // --- Drawing Functions ---
+
+    function drawLine(p1, p2, color, width, dashed = false) {
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        if (dashed) ctx.setLineDash([5, 5]);
+        else ctx.setLineDash([]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
+
+    function drawRay(angle, r, h) {
+        // 1. Horizon Point (Air)
+        let airDist = 18;
+        let pAirStart = project(Math.cos(angle) * (r + airDist), 0, Math.sin(angle) * (r + airDist));
+        // 2. Surface Point
+        let pSurface = project(Math.cos(angle) * r, 0, Math.sin(angle) * r);
+        // 3. Eye Point
+        let pEye = project(0, h, 0);
+
+        // Draw Air Ray (White)
+        drawLine(pAirStart, pSurface, "#FFFFFF", 2, false);
+        // Draw Water Ray (Yellow)
+        drawLine(pSurface, pEye, "#FFD700", 3, false);
+    }
+
+    function drawSurfaceAngleMarker(h, r) {
+        // We will draw the marker on the rightmost ray (angle 0)
+        // 1. Surface Point (Pivot)
+        let pSurf = project(r, 0, 0);
+        
+        // 2. Normal Line (Vertical Down from surface)
+        // Draw it long enough to see
+        let normalLen = h * 0.4;
+        let pNormEnd = project(r, normalLen, 0);
+        drawLine(pSurf, pNormEnd, "rgba(255, 255, 255, 0.7)", 1, true);
+
+        // 3. Draw Arc
+        // Center: (r, 0, 0)
+        // Start: Vertical Down
+        // End: Towards Eye (0, h, 0)
+        let arcRadius = 1.5; // Fixed size in world units
+        
+        ctx.beginPath();
+        let segments = 12;
+        // The angle of the ray relative to vertical is theta_c
+        // We need to interpolate vector from (0,1,0) to normalized vector pointing to eye
+        
+        // Theta C in radians
+        let thetaRad = Math.atan(r/h);
+        
+        for(let i=0; i<=segments; i++) {
+            let t = i / segments;
+            let currentAngle = thetaRad * t;
+            
+            // Calculate offset from surface point (r, 0, 0)
+            // x moves inward (negative)
+            // y moves down (positive)
+            let dx = -Math.sin(currentAngle) * arcRadius;
+            let dy = Math.cos(currentAngle) * arcRadius;
+            
+            let p = project(r + dx, dy, 0);
+            
+            if (i===0) ctx.moveTo(p.x, p.y);
+            else ctx.lineTo(p.x, p.y);
+        }
+        ctx.strokeStyle = "#FFD700";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // 4. Label
+        // Position label at half angle
+        let halfAngle = thetaRad / 2;
+        let labelDist = arcRadius + 0.8;
+        let lx = r - Math.sin(halfAngle) * labelDist;
+        let ly = Math.cos(halfAngle) * labelDist;
+        
+        let pLabel = project(lx, ly, 0);
+        
+        ctx.fillStyle = "#FFD700";
+        ctx.font = "bold 16px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("θc", pLabel.x, pLabel.y);
+        
+        // Label "Normal"
+        let pNormLabel = project(r + 0.5, normalLen, 0);
+        ctx.fillStyle = "rgba(255,255,255,0.5)";
+        ctx.font = "italic 12px Arial";
+        ctx.textAlign = "left";
+        ctx.fillText("Normal", pNormLabel.x, pNormLabel.y);
+    }
+
+    function drawScene() {
+        // Clear
+        ctx.fillStyle = "#001e36";
+        ctx.fillRect(0, 0, width, height);
+
+        // Background Gradient
+        let grad = ctx.createLinearGradient(0, 0, 0, height/2);
+        grad.addColorStop(0, "#87CEEB");
+        grad.addColorStop(1, "#001e36");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, width, height);
+
+        // Physics
+        n = parseFloat(document.getElementById('sliderN').value);
+        depth = parseFloat(document.getElementById('sliderDepth').value);
+        let theta_rad = Math.asin(1/n);
+        theta_c = (theta_rad * 180 / Math.PI).toFixed(1);
+        radius = depth * Math.tan(theta_rad);
+
+        // UI Update
+        document.getElementById('valN').innerText = n.toFixed(2);
+        document.getElementById('valTheta').innerText = theta_c + "°";
+        document.getElementById('valDepth').innerText = depth.toFixed(1) + " m";
+        document.getElementById('valRadius').innerText = radius.toFixed(1) + " m";
+
+        // 1. Grid (Water Surface)
+        ctx.beginPath();
+        let gridSize = 20;
+        ctx.strokeStyle = "rgba(0, 105, 148, 0.3)";
+        ctx.lineWidth = 1;
+        for(let i = -10; i <= 10; i++) {
+            let p1 = project(i * 2, 0, -gridSize);
+            let p2 = project(i * 2, 0, gridSize);
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            let p3 = project(-gridSize, 0, i * 2);
+            let p4 = project(gridSize, 0, i * 2);
+            ctx.moveTo(p3.x, p3.y);
+            ctx.lineTo(p4.x, p4.y);
+        }
+        ctx.stroke();
+
+        // 2. Snell's Window Ring
+        ctx.beginPath();
+        for (let i = 0; i <= 64; i++) {
+            let theta = (i / 64) * Math.PI * 2;
+            let p = project(Math.cos(theta) * radius, 0, Math.sin(theta) * radius);
+            if (i === 0) ctx.moveTo(p.x, p.y);
+            else ctx.lineTo(p.x, p.y);
+        }
+        ctx.strokeStyle = "#FFD700";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = "rgba(255, 215, 0, 0.1)"; 
+        ctx.fill();
+
+        // 3. Cone Sides (Wireframe)
+        let pEye = project(0, depth, 0);
+        ctx.beginPath();
+        for(let i=0; i<16; i++) {
+            let theta = (i / 16) * Math.PI * 2;
+            let pSurf = project(Math.cos(theta)*radius, 0, Math.sin(theta)*radius);
+            ctx.moveTo(pEye.x, pEye.y);
+            ctx.lineTo(pSurf.x, pSurf.y);
+        }
+        ctx.strokeStyle = "rgba(255, 215, 0, 0.1)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // 4. Rays (Static)
+        let rayCount = 8;
+        for(let i=0; i<rayCount; i++) {
+            let angle = (i / rayCount) * Math.PI * 2; 
+            drawRay(angle, radius, depth);
+        }
+
+        // 5. Surface Angle Marker (New!)
+        drawSurfaceAngleMarker(depth, radius);
+
+        // 6. Fish Eye
+        ctx.beginPath();
+        ctx.arc(pEye.x, pEye.y, 6, 0, Math.PI*2);
+        ctx.fillStyle = "#FF7F50";
+        ctx.fill();
+        ctx.strokeStyle = "white";
+        ctx.stroke();
+    }
+
+    // Loop
+    function loop() {
+        width = canvas.width = window.innerWidth;
+        height = canvas.height = window.innerHeight;
+        drawScene();
+        requestAnimationFrame(loop);
+    }
+
+    // Interaction
+    canvas.addEventListener('mousedown', e => {
+        isDragging = true;
+        lastMouseX = e.clientX;
+        lastMouseY = e.clientY;
+    });
+    window.addEventListener('mouseup', () => isDragging = false);
+    canvas.addEventListener('mousemove', e => {
+        if (!isDragging) return;
+        let deltaX = e.clientX - lastMouseX;
+        let deltaY = e.clientY - lastMouseY;
+        camYaw -= deltaX * 0.01;
+        camPitch -= deltaY * 0.01;
+        camPitch = Math.max(0.05, Math.min(Math.PI / 2, camPitch));
+        lastMouseX = e.clientX;
+        lastMouseY = e.clientY;
+    });
+    canvas.addEventListener('wheel', e => {
+        zoom -= e.deltaY * 0.05;
+        zoom = Math.max(10, Math.min(100, zoom));
+    });
+
+    loop();
+</script>
+</body>
+</html>
